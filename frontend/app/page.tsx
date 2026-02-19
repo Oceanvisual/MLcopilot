@@ -5,9 +5,13 @@ import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 
+const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+const AGENT_TIMEOUT_MS = 5 * 60 * 1000; // 5 минут максимум на работу агента
+
 export default function Home() {
   const router = useRouter();
   const fileRef = useRef<HTMLInputElement>(null);
+  const abortRef = useRef<AbortController | null>(null);
 
   const [task, setTask] = useState(
     "Загрузи датасет, обучи RandomForestClassifier, выведи accuracy и feature importance."
@@ -24,12 +28,12 @@ export default function Home() {
     try {
       const form = new FormData();
       form.append("file", file);
-      const res = await fetch("http://localhost:8000/api/upload-dataset", {
+      const res = await fetch(`${API_URL}/api/upload-dataset`, {
         method: "POST",
         body: form,
       });
       if (!res.ok) {
-        const err = await res.json();
+        const err = await res.json().catch(() => ({}));
         alert(err.detail ?? "Ошибка загрузки файла");
         return;
       }
@@ -46,20 +50,41 @@ export default function Home() {
   async function handleSubmit() {
     if (!task.trim() || !datasetPath.trim()) return;
     setLoading(true);
+
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const timeoutId = setTimeout(() => controller.abort(), AGENT_TIMEOUT_MS);
+
     try {
-      const res = await fetch("http://localhost:8000/api/run-copilot", {
+      const res = await fetch(`${API_URL}/api/run-copilot`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ task, dataset_path: datasetPath }),
+        signal: controller.signal,
       });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        alert(err.detail ?? `Ошибка сервера: ${res.status}`);
+        return;
+      }
       const data = await res.json();
       sessionStorage.setItem("copilot_result", JSON.stringify(data));
       router.push("/result");
-    } catch {
-      alert("Ошибка соединения с сервером. Убедись, что backend запущен на :8000");
+    } catch (err) {
+      if (err instanceof Error && err.name === "AbortError") {
+        alert("Запрос отменён или превышен таймаут (5 минут).");
+      } else {
+        alert("Ошибка соединения с сервером. Убедись, что backend запущен на :8000");
+      }
     } finally {
+      clearTimeout(timeoutId);
       setLoading(false);
+      abortRef.current = null;
     }
+  }
+
+  function handleCancel() {
+    abortRef.current?.abort();
   }
 
   return (
@@ -129,13 +154,24 @@ export default function Home() {
             />
           </div>
 
-          <Button
-            onClick={handleSubmit}
-            disabled={loading || uploading || !task.trim() || !datasetPath.trim()}
-            className="w-full bg-indigo-600 hover:bg-indigo-700 text-white disabled:opacity-50"
-          >
-            {loading ? "Агент работает..." : "▶ Запустить агента"}
-          </Button>
+          <div className="flex gap-2">
+            <Button
+              onClick={handleSubmit}
+              disabled={loading || uploading || !task.trim() || !datasetPath.trim()}
+              className="flex-1 bg-indigo-600 hover:bg-indigo-700 text-white disabled:opacity-50"
+            >
+              {loading ? "Агент работает..." : "▶ Запустить агента"}
+            </Button>
+            {loading && (
+              <Button
+                onClick={handleCancel}
+                variant="outline"
+                className="border-zinc-700 text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
+              >
+                Отмена
+              </Button>
+            )}
+          </div>
         </div>
       </div>
     </main>

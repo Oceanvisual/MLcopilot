@@ -39,6 +39,32 @@ class AgentResponse(BaseModel):
     success: bool
 
 
+def _validate_dataset_path(dataset_path_str: str) -> None:
+    """
+    Проверяет, что dataset_path:
+    1. находится внутри UPLOAD_DIR (защита от path traversal)
+    2. реально существует на диске
+    Выбрасывает HTTPException при нарушении.
+    """
+    p = Path(dataset_path_str)
+    # Относительные пути резолвим от корня ml-copilot/
+    resolved = (Path(__file__).parent / p).resolve() if not p.is_absolute() else p.resolve()
+
+    if not resolved.is_relative_to(UPLOAD_DIR.resolve()):
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "dataset_path должен находиться внутри app/data/. "
+                "Используйте /api/upload-dataset для загрузки файлов."
+            ),
+        )
+    if not resolved.exists():
+        raise HTTPException(
+            status_code=404,
+            detail=f"Файл датасета не найден: {dataset_path_str}",
+        )
+
+
 def _initial_state(task: str, dataset_path: str) -> dict:
     return {
         "task": task,
@@ -63,16 +89,31 @@ def upload_dataset(file: UploadFile = File(...)):
         raise HTTPException(status_code=400, detail="Имя файла не передано")
     if not file.filename.lower().endswith(".csv"):
         raise HTTPException(status_code=400, detail="Принимаются только CSV-файлы (.csv)")
+
     safe_name = Path(file.filename).name  # защита от path traversal (../../etc)
     dest = UPLOAD_DIR / safe_name
+
     with dest.open("wb") as f:
         shutil.copyfileobj(file.file, f)
+
+    # Проверяем, что файл не бинарный (null-байты → не CSV)
+    with dest.open("rb") as f:
+        sample = f.read(4096)
+    if b"\x00" in sample:
+        dest.unlink(missing_ok=True)
+        raise HTTPException(
+            status_code=400,
+            detail="Файл содержит бинарные данные и не является CSV",
+        )
+
     return {"dataset_path": str(dest), "filename": safe_name}
 
 
 @app.post("/api/run-copilot", response_model=AgentResponse)
 def run_copilot(request: AgentRequest):
     """Синхронный запуск агента — ждёт финального результата."""
+    _validate_dataset_path(request.dataset_path)  # 400/404 если путь невалиден или файл не найден
+
     print(f"--- [API] Получена задача: {request.task} ---")
     print(f"--- [API] Файл данных: {request.dataset_path} ---")
     try:
@@ -81,7 +122,7 @@ def run_copilot(request: AgentRequest):
             final_code=final_state.get("current_code", ""),
             execution_result=final_state.get("execution_result", ""),
             iterations=final_state.get("iterations", 0),
-            success=not final_state.get("has_error", True),
+            success=not final_state.get("has_error", False),  # дефолт False = нет ошибки
         )
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -93,8 +134,16 @@ def run_copilot_stream(task: str, dataset_path: str):
     SSE-стриминг прогресса агента в реальном времени.
     Клиент: EventSource('/api/run-copilot/stream?task=...&dataset_path=...')
     """
+    try:
+        _validate_dataset_path(dataset_path)
+    except HTTPException as e:
+        # Для SSE нельзя вернуть HTTP-статус после установки соединения,
+        # поэтому валидируем до открытия стрима
+        raise e
+
     def event_generator():
-        tracked = {"current_code": "", "execution_result": "", "iterations": 0, "has_error": True}
+        # Дефолт False — нет ошибки; обновляется патчами от executor_node
+        tracked = {"current_code": "", "execution_result": "", "iterations": 0, "has_error": False}
         try:
             for chunk in agent_app.stream(_initial_state(task, dataset_path), stream_mode="updates"):
                 for node_name, node_state in chunk.items():
@@ -112,7 +161,7 @@ def run_copilot_stream(task: str, dataset_path: str):
 
                     if node_name == "executor":
                         yield _format_sse("execution_result", {
-                            "success": not node_state.get("has_error", True),
+                            "success": not node_state.get("has_error", False),
                             "output": node_state.get("execution_result", ""),
                             "iteration": tracked["iterations"],
                         })

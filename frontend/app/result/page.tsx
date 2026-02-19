@@ -23,7 +23,13 @@ export default function ResultPage() {
       router.push("/");
       return;
     }
-    setResult(JSON.parse(stored));
+    try {
+      setResult(JSON.parse(stored));
+    } catch {
+      // Невалидный JSON в sessionStorage (например, ручная правка через DevTools)
+      sessionStorage.removeItem("copilot_result");
+      router.push("/");
+    }
   }, [router]);
 
   function copyCode() {
