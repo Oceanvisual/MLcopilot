@@ -1,0 +1,15 @@
+fastapi
+uvicorn
+pydantic
+python-dotenv
+langchain
+langchain-core
+langchain-community
+langchain-gigachat
+langgraph
+pandas
+scikit-learn
+matplotlib
+chromadb
+sentence-transformers
+python-multipart

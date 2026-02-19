@@ -1,0 +1,32 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.pyo
+*.egg-info/
+dist/
+build/
+
+# Secrets
+.env
+ml-copilot/.env
+
+# Chroma vector store (переиндексируется через scripts/index_docs.py)
+ml-copilot/chroma_db/
+
+# Загружаемые пользователем данные
+ml-copilot/app/data/*.csv
+
+# Next.js
+frontend/.next/
+frontend/node_modules/
+frontend/.env.local
+frontend/.env*.local
+
+# macOS
+.DS_Store
+
+# IDE
+.idea/
+.vscode/
+*.swp
