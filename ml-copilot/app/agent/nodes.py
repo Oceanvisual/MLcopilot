@@ -12,18 +12,29 @@ from app.tools.rag import get_relevant_docs
 
 load_dotenv()
 
+_credentials = os.getenv("GIGACHAT_CREDENTIALS")
+if not _credentials:
+    raise RuntimeError(
+        "GIGACHAT_CREDENTIALS не задан. "
+        "Создайте файл ml-copilot/.env с токеном GigaChat."
+    )
+
 llm = GigaChat(
-    credentials=os.getenv("GIGACHAT_CREDENTIALS"),
+    credentials=_credentials,
     model="GigaChat",
     verify_ssl_certs=False,
 )
 
 
 def extract_code(text: str) -> str:
-    """Вытаскивает чистый код из ответа LLM (блок ```python ... ```)."""
-    match = re.search(r"```python\n(.*?)\n```", text, re.DOTALL)
-    if match:
-        return match.group(1).strip()
+    """
+    Вытаскивает чистый код из ответа LLM (блок ```python ... ```).
+    Берёт ПОСЛЕДНИЙ блок — при коррекции GigaChat может сначала процитировать
+    старый код, а потом написать исправленный.
+    """
+    matches = re.findall(r"```python\n(.*?)\n```", text, re.DOTALL)
+    if matches:
+        return matches[-1].strip()
     return text.strip()
 
 
@@ -31,8 +42,13 @@ def coder_node(state: AgentState) -> Dict[str, Any]:
     """Узел генерации и исправления кода."""
     print("--- [NODE: CODER] Думаю и пишу код... ---")
 
-    # RAG: вычисляем один раз и кешируем в state — при коррекциях не пересчитываем
-    rag_context = state.get("rag_context") or get_relevant_docs(state["task"])
+    # RAG: вычисляем один раз (sentinel = None), при повторных итерациях берём из state.
+    # Пустая строка "" означает "вычислен, результатов нет" — повторно не запрашиваем.
+    if state.get("rag_context") is None:
+        rag_context = get_relevant_docs(state["task"])
+    else:
+        rag_context = state["rag_context"]
+
     rag_section = f"\n\nСправочная документация:\n{rag_context}" if rag_context else ""
 
     # Единственный SystemMessage — GigaChat требует ровно один и первым в списке
@@ -55,7 +71,7 @@ def coder_node(state: AgentState) -> Dict[str, Any]:
             f"Напиши скрипт."
         )
     else:
-        # Self-Correction loop — передаём полный контекст: задачу + предыдущий код + ошибку
+        # Self-Correction loop — передаём полный контекст: задачу + путь + код + ошибку
         prompt = (
             f"Задача: {state['task']}\n"
             f"Путь к данным: {state['dataset_path']}\n\n"
@@ -70,9 +86,19 @@ def coder_node(state: AgentState) -> Dict[str, Any]:
     response = llm.invoke(messages)
     clean_code = extract_code(response.content)
 
+    # Если LLM вернул пустой ответ — подставляем заглушку, которая упадёт в executor
+    # и вернётся в coder через self-correction loop с понятным сообщением об ошибке
+    if not clean_code:
+        clean_code = (
+            'raise ValueError('
+            '"LLM вернул ответ без Python-кода. '
+            'Попробуй переформулировать задачу."'
+            ')'
+        )
+
     return {
         "current_code": clean_code,
-        "rag_context": rag_context,  # кешируем, чтобы не пересчитывать на следующих итерациях
+        "rag_context": rag_context,
     }
 
 

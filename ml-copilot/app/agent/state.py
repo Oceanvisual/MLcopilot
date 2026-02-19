@@ -1,4 +1,4 @@
-from typing import TypedDict, Annotated
+from typing import TypedDict, Annotated, Optional
 from langgraph.graph.message import add_messages
 from langchain_core.messages import BaseMessage
 
@@ -8,7 +8,7 @@ class AgentState(TypedDict):
 
     task: str
     dataset_path: str
-    rag_context: str       # RAG-контекст, вычисляется один раз в первой итерации coder_node
+    rag_context: Optional[str]  # None = ещё не вычислен; "" = вычислен, но результатов нет
     current_code: str
     execution_result: str
     has_error: bool

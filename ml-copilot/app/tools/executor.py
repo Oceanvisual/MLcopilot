@@ -3,6 +3,17 @@ import tempfile
 import os
 import sys
 
+MAX_OUTPUT_LEN = 20_000  # символов — защита от verbose-кода с миллионами строк вывода
+
+
+def _truncate(text: str, label: str = "вывод") -> str:
+    if len(text) <= MAX_OUTPUT_LEN:
+        return text
+    return (
+        text[:MAX_OUTPUT_LEN]
+        + f"\n... [{label} обрезан: показано {MAX_OUTPUT_LEN} из {len(text)} символов]"
+    )
+
 
 def execute_python_code(code: str, timeout: int = 30) -> dict:
     """
@@ -31,17 +42,18 @@ def execute_python_code(code: str, timeout: int = 30) -> dict:
             proc.communicate()
             return {
                 "success": False,
-                "output": f"TimeoutError: Код выполнялся дольше {timeout} секунд и был принудительно остановлен.",
+                "output": (
+                    f"TimeoutError: Код выполнялся дольше {timeout} секунд "
+                    "и был принудительно остановлен."
+                ),
             }
 
         if proc.returncode != 0:
-            return {"success": False, "output": stderr.strip()}
+            return {"success": False, "output": _truncate(stderr.strip(), "stderr")}
 
-        # Возвращаем stdout; если он пустой — добавляем stderr (предупреждения)
-        output = stdout.strip()
-        if not output and stderr.strip():
-            output = stderr.strip()
-        return {"success": True, "output": output}
+        # stdout приоритетен; если пуст — возвращаем stderr (warnings)
+        output = stdout.strip() or stderr.strip()
+        return {"success": True, "output": _truncate(output, "stdout")}
 
     except Exception as e:
         return {

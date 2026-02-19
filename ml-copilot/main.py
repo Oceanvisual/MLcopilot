@@ -7,13 +7,12 @@ import json
 import shutil
 from pathlib import Path
 
-# Импортируем наш скомпилированный граф агента
 from app.agent.graph import agent_app
 
 app = FastAPI(
     title="Autonomous ML Copilot API",
     description="API для запуска AI-агента, который пишет и выполняет Python-код для анализа данных.",
-    version="1.0.0"
+    version="1.0.0",
 )
 
 app.add_middleware(
@@ -23,10 +22,15 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Схемы данных (Pydantic Models)
+# Абсолютный путь — не зависит от CWD в момент запуска сервера
+UPLOAD_DIR = Path(__file__).parent / "app/data"
+UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+
+
 class AgentRequest(BaseModel):
     task: str
     dataset_path: str
+
 
 class AgentResponse(BaseModel):
     final_code: str
@@ -40,7 +44,7 @@ def _initial_state(task: str, dataset_path: str) -> dict:
         "task": task,
         "dataset_path": dataset_path,
         "messages": [],
-        "rag_context": "",
+        "rag_context": None,   # None = sentinel "ещё не вычислен"
         "current_code": "",
         "execution_result": "",
         "has_error": False,
@@ -52,19 +56,18 @@ def _format_sse(event: str, data: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
-UPLOAD_DIR = Path("app/data")
-UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-
-
 @app.post("/api/upload-dataset")
 def upload_dataset(file: UploadFile = File(...)):
     """Загружает CSV-файл в app/data/ и возвращает путь для использования в run-copilot."""
-    if not file.filename.endswith(".csv"):
-        raise HTTPException(status_code=400, detail="Принимаются только CSV-файлы")
-    dest = UPLOAD_DIR / Path(file.filename).name  # .name убирает directory components (защита от path traversal)
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="Имя файла не передано")
+    if not file.filename.lower().endswith(".csv"):
+        raise HTTPException(status_code=400, detail="Принимаются только CSV-файлы (.csv)")
+    safe_name = Path(file.filename).name  # защита от path traversal (../../etc)
+    dest = UPLOAD_DIR / safe_name
     with dest.open("wb") as f:
         shutil.copyfileobj(file.file, f)
-    return {"dataset_path": str(dest), "filename": file.filename}
+    return {"dataset_path": str(dest), "filename": safe_name}
 
 
 @app.post("/api/run-copilot", response_model=AgentResponse)
@@ -72,7 +75,6 @@ def run_copilot(request: AgentRequest):
     """Синхронный запуск агента — ждёт финального результата."""
     print(f"--- [API] Получена задача: {request.task} ---")
     print(f"--- [API] Файл данных: {request.dataset_path} ---")
-
     try:
         final_state = agent_app.invoke(_initial_state(request.task, request.dataset_path))
         return AgentResponse(
@@ -92,13 +94,10 @@ def run_copilot_stream(task: str, dataset_path: str):
     Клиент: EventSource('/api/run-copilot/stream?task=...&dataset_path=...')
     """
     def event_generator():
-        # Накапливаем поля, которые нужны для done-события
         tracked = {"current_code": "", "execution_result": "", "iterations": 0, "has_error": True}
         try:
-            # stream_mode="updates": каждый chunk — dict {node_name: state_patch}
             for chunk in agent_app.stream(_initial_state(task, dataset_path), stream_mode="updates"):
                 for node_name, node_state in chunk.items():
-                    # Обновляем только скалярные поля (messages пропускаем — там reducer)
                     for key in ("current_code", "execution_result", "iterations", "has_error"):
                         if key in node_state:
                             tracked[key] = node_state[key]
